@@ -34,18 +34,14 @@ From the application team's Azure DevOps pipeline:
 helm upgrade --install elasticsearch <chart> -n <namespace> -f elasticsearch-values.yaml --timeout 15m
 ```
 
-**Helm waits for the [index-defaults Job](#default-index-replicas)** after every install and
-upgrade. On a first install the Job can only finish once Elasticsearch has started (about
-5 minutes for 3 nodes), so Helm's default `--timeout` of 5 minutes is too short: use
-`--timeout 15m`, and make sure the pipeline step's own timeout allows it too. Upgrades of a
-running instance usually take seconds. **Turning on backups** restarts the nodes (new keystore
-settings) while Helm waits for the [backup Job](#backups); 15 minutes cover that too.
-
-**Total time with backups:** Helm applies `--timeout` to **each hook separately**, one after the
-other: first the index-defaults Job, then the backup Job, each with its own 15-minute deadline.
-In the worst case a run with backups takes **about 30 minutes** before Helm reports a failure,
-so give the pipeline step a timeout of at least 35 minutes. If the index-defaults Job fails,
-Helm stops there and the backup Job does not run.
+**Timeouts:** Helm waits for the [index-defaults Job](#default-index-replicas) after every
+install and upgrade, and with backups also for the [backup Job](#backups). Each Job can take up
+to 15 minutes: on a first install Elasticsearch needs about 5 minutes to start (3 nodes), and
+turning on backups restarts the nodes. Use `--timeout 15m` (Helm's default of 5 minutes is too
+short). Helm applies it to each Job separately, one after the other, so the pipeline step's own
+timeout must be longer than 15 minutes, and **about 35 minutes with backups** (two 15-minute
+Jobs). Upgrades of a running instance usually take seconds. If the index-defaults Job fails, Helm
+stops there and the backup Job does not run.
 
 Example values for a 1-node dev instance: [values-dev-1node.yaml](values-dev-1node.yaml).
 
@@ -702,8 +698,8 @@ Optional backups (PLATTA-7743):
 * **Turning backups off, `helm rollback` or a downgrade below 0.4.0 does not delete the SLM
   policy:** without `platta-backup` its snapshots fail every night until an admin deletes it by
   hand ([Turning backups off](#turning-backups-off)).
-* **Helm timeout:** each hook gets the full `--timeout`, so with backups a failing run can take
-  about 30 minutes (two 15-minute Jobs); the index-defaults Job now runs first.
+* **Helm timeout:** each hook gets the full `--timeout`, so with backups allow the pipeline step
+  about 35 minutes (two 15-minute Jobs); the index-defaults Job now runs first.
 * README: [Backups](#backups) with the admins' prerequisites, status requests and a restore
   runbook.
 * Tested on dev-se (30 Nov 2026): credentials from Key Vault, repository and policy
