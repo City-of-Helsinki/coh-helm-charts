@@ -616,6 +616,25 @@ user: health and searches pass; admin paths, writes and deletes are blocked by t
   succeeded.
 * Fresh install: passed; `helm install` with the Job took 1 min 46 s.
 
+**Backups, dev-se, 30 Nov 2026**, namespace `hki-platta-elastic-smoketest-test`, chart 0.4.0
+installed by hand from branch `feat/PLATTA-7743-elasticsearch-backups` (`helm upgrade` of release
+`elastic-smoketest-elasticsearch` with `backup.enabled=true`,
+`backup.secretName=elastic-smoketest-snapshots`,
+`backup.container=elastic-smoketest-test-snapshots`):
+
+* **Credentials:** the SAS token from Key Vault `platta-esbackup-dev-kv` (key = the namespace's
+  name) reached the Secret through the ExternalSecret and ClusterSecretStore `esbackup-kv-store`.
+  ECK loaded it into the keystore with one rolling restart, as documented.
+* **Repository registration and least privilege:** the backup Job, as `platta-backup` with only
+  `manage_slm`, `create_snapshot` and `cluster:admin/repository/put`, registered the repository
+  `platta-backup` (type `azure`, container `elastic-smoketest-test-snapshots`) and the SLM policy
+  `platta-nightly` (`0 0 0 * * ?`, 30d, min 5, max 40). Index `manage` was not needed.
+* `_snapshot/platta-backup/_verify` succeeded: the node can write to the container.
+* `_slm/policy/platta-nightly/_execute`: snapshot `SUCCESS`, 4 indices, 0 failed shards.
+* **Restore beside the live data:** `elastic-smoketest-notes` restored under a new name
+  (`rename_pattern`, `include_global_state: false`) had 7 documents, the same as the original.
+  The copy was deleted afterwards.
+
 ## Still to test
 
 1. Kibana (when it is added): does Kibana trust the Elasticsearch certificate? ECK gives Kibana
@@ -635,20 +654,18 @@ user: health and searches pass; admin paths, writes and deletes are blocked by t
    * the technical user can manage templates only (403 on reading or writing an index).
 4. *Optional performance optimization, not a blocker:* `vm.max_map_count` on the nodes: could
    `node.store.allow_mmap` be turned back on?
-5. Backups (0.4.0), once the container and SAS token exist (on the smoke-test app):
-   * **repository registration:** enabling backups restarts the nodes and the Job registers
-     `platta-backup` within the Helm timeout (1 and 3 nodes); a wrong token or container fails it;
-   * **least privilege:** `platta-backup` can register the repository and the policy with only
-     `manage_slm`, `create_snapshot` and `cluster:admin/repository/put` (the policy API docs
-     also mention index `manage`), and gets 403 on index data;
-   * **a nightly snapshot:** taken at 00:00 UTC as `platta-backup`, state `SUCCESS`;
+5. Backups (0.4.0; registration, a manual snapshot and a restore beside the live data are
+   [tested](#tested)):
+   * **repository registration** on 3 nodes; a wrong token or container fails the Job;
+   * **least privilege:** `platta-backup` gets 403 on index data;
+   * **a scheduled nightly snapshot:** taken at 00:00 UTC, state `SUCCESS`;
    * **retention:** runs without delete privileges for `platta-backup` (SLM's internal user),
      keeps 5–40 snapshots and deletes those older than 30 days (shorten `expire_after` by hand
      on a test instance to see it, the Job resets it);
    * **token renewal:** a changed `sas_token` in the Secret restarts the nodes one by one and
      the next snapshot succeeds with the new token;
-   * **full restore** with the [runbook](#restore-runbook): beside the live data and in place,
-     including `/tmp` being writable in the Elasticsearch pod;
+   * **the [restore runbook](#restore-runbook) as written:** in place, and `/tmp` being writable
+     in the Elasticsearch pod;
    * turning backups off leaves the policy and snapshots, as documented;
    * enabling backups before the Secret exists: the Job's error (fails at once or at the
      deadline) and the recovery (create the Secret, run `helm upgrade` again).
@@ -689,7 +706,9 @@ Optional backups (PLATTA-7743):
   about 30 minutes (two 15-minute Jobs); the index-defaults Job now runs first.
 * README: [Backups](#backups) with the admins' prerequisites, status requests and a restore
   runbook.
-* Not yet tested on the clusters (waits for the container and SAS token), see
+* Tested on dev-se (30 Nov 2026): credentials from Key Vault, repository and policy
+  registration, a manual snapshot and a restore beside the live data, see [Tested](#tested).
+  Retention over time, the scheduled nightly snapshot, token renewal and the rest are in
   [Still to test](#still-to-test).
 
 ### 0.3.1
