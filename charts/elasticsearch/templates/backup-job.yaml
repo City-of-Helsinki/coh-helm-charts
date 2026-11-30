@@ -75,13 +75,14 @@ spec:
                   --connect-timeout 60 --max-time 120 \
                   -X "$method" "$@" "https://$ES_HOST:9200/$path"
               }
-              # 200: done. 400: a wrong body, fail. 403: the user lacks a privilege (wrong
-              # role), which retrying cannot fix, fail. Anything else is retried until the Job's
-              # deadline: Elasticsearch not up yet, the user not loaded yet (401), or (after
+              # 200: done. 400: a wrong body, fail. 403: retried twice, 15 s apart (3 tries over
+              # ~30 s), because Elasticsearch can load the users file before roles.yml; a 403
+              # that lasts means the role lacks a privilege, fail. Anything else is retried until
+              # the Job's deadline: Elasticsearch not up yet, the user not loaded yet (401), or (after
               # backups were just enabled) nodes still restarting without the Azure keystore
               # settings, which makes repository verification fail on them (HTTP 500).
               put() {
-                local path="$1" body="$2" code
+                local path="$1" body="$2" code tries403=0
                 while true; do
                   : > /tmp/response
                   code=$(es PUT "$path" -H 'Content-Type: application/json' --data-binary "@$body") || code=000
@@ -94,9 +95,14 @@ spec:
                       cat /tmp/response; echo
                       return 1 ;;
                     403)
-                      echo "PUT $path: platta-backup lacks a privilege (HTTP 403):"
-                      cat /tmp/response; echo
-                      return 1 ;;
+                      tries403=$((tries403 + 1))
+                      if [ "$tries403" -ge 3 ]; then
+                        echo "PUT $path: platta-backup lacks a privilege (HTTP 403, $tries403 tries):"
+                        cat /tmp/response; echo
+                        return 1
+                      fi
+                      echo "PUT $path: HTTP 403 (try $tries403 of 3; roles may not be loaded yet), retrying in 15s"
+                      sleep 15 ;;
                     *)
                       echo "PUT $path: HTTP $code, retrying in 15s"
                       [ -s /tmp/response ] && { cat /tmp/response; echo; }

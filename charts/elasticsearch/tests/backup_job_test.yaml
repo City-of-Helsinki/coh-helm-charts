@@ -103,7 +103,7 @@ tests:
           path: spec.template.spec.containers[0].args[0]
           pattern: '(?s)400\)\s+echo "PUT \$path: rejected by Elasticsearch \(HTTP 400\):"\s+cat /tmp/response; echo\s+return 1 ;;\s+403\).*\*\)\s+echo "PUT \$path: HTTP \$code, retrying in 15s"'
 
-  - it: should fail at once on HTTP 403 (wrong role) and keep retrying 401 (user not loaded yet)
+  - it: should fail on HTTP 403 after 3 tries 15 s apart (roles load after users) and keep retrying 401
     set:
       backup:
         enabled: true
@@ -112,7 +112,10 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].args[0]
-          pattern: '(?s)403\)\s+echo "PUT \$path: platta-backup lacks a privilege \(HTTP 403\):"\s+cat /tmp/response; echo\s+return 1 ;;\s+\*\)'
+          pattern: '(?s)403\)\s+tries403=\$\(\(tries403 \+ 1\)\)\s+if \[ "\$tries403" -ge 3 \]; then\s+echo "PUT \$path: platta-backup lacks a privilege \(HTTP 403, \$tries403 tries\):"\s+cat /tmp/response; echo\s+return 1\s+fi\s+echo "PUT \$path: HTTP 403 \(try \$tries403 of 3; roles may not be loaded yet\), retrying in 15s"\s+sleep 15 ;;\s+\*\)'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'local path="\$1" body="\$2" code tries403=0'
       - notMatchRegex:
           path: spec.template.spec.containers[0].args[0]
           pattern: '(?m)^\s+401\)'
