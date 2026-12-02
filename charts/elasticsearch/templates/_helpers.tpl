@@ -64,7 +64,8 @@ Image: <registry>/<repository>:<version>, resolved like nginx-standard.imageRef:
   - image.registry  -> optional; falls back to global.imageRegistry
   - image.repository -> required
 The tag is always .Values.version (no image.tag / image.digest). values.schema.json only
-allows the official Elastic image (Platta mirror or docker.elastic.co), never a custom image.
+allows the official Elastic image (Platta's Quay proxy cache or docker.elastic.co), never a custom
+image.
 */}}
 {{- define "elasticsearch.image" -}}
 {{- $img := .Values.image -}}

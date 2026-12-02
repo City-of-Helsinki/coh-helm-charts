@@ -142,11 +142,11 @@ tests:
           path: spec.version
           value: "9.4.8"
 
-  - it: should use the official image from Platta's mirror by default
+  - it: should use the official image through Platta's Quay proxy cache by default
     asserts:
       - equal:
           path: spec.image
-          value: image-registry.int.platta.hel.fi/mirrored-images/elasticsearch/elasticsearch:9.5.5
+          value: image-registry.int.platta.hel.fi/hki-platta-elastic-cache/elasticsearch/elasticsearch:9.5.5
 
   - it: should always tag the image with the version value
     set:
@@ -154,16 +154,16 @@ tests:
     asserts:
       - equal:
           path: spec.image
-          value: image-registry.int.platta.hel.fi/mirrored-images/elasticsearch/elasticsearch:9.4.8
+          value: image-registry.int.platta.hel.fi/hki-platta-elastic-cache/elasticsearch/elasticsearch:9.4.8
 
-  - it: should use the mirror with the -se pipeline values (region-se.yaml)
+  - it: should use the proxy cache with the -se pipeline values (region-se.yaml)
     set:
       global:
         imageRegistry: image-registry.int.platta.hel.fi
     asserts:
       - equal:
           path: spec.image
-          value: image-registry.int.platta.hel.fi/mirrored-images/elasticsearch/elasticsearch:9.5.5
+          value: image-registry.int.platta.hel.fi/hki-platta-elastic-cache/elasticsearch/elasticsearch:9.5.5
 
   - it: should use global.imageRegistry when image.registry is empty (as nginx-standard)
     set:
@@ -172,7 +172,7 @@ tests:
     asserts:
       - equal:
           path: spec.image
-          value: container-registry.platta-net.hel.fi/mirrored-images/elasticsearch/elasticsearch:9.5.5
+          value: container-registry.platta-net.hel.fi/hki-platta-elastic-cache/elasticsearch/elasticsearch:9.5.5
 
   - it: should let an explicit image.registry win over global.imageRegistry (as nginx-standard)
     set:
@@ -183,7 +183,7 @@ tests:
     asserts:
       - equal:
           path: spec.image
-          value: image-registry.int.platta.hel.fi/mirrored-images/elasticsearch/elasticsearch:9.5.5
+          value: image-registry.int.platta.hel.fi/hki-platta-elastic-cache/elasticsearch/elasticsearch:9.5.5
 
   - it: should pull from docker.elastic.co with the sandbox combination
     set:
