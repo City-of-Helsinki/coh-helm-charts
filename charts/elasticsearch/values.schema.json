@@ -10,7 +10,7 @@
       "properties": {
         "imageRegistry": {
           "type": "string",
-          "description": "Registry for images that do not set their own image.registry (Platta mirror of the region)"
+          "description": "Registry for images that do not set their own image.registry (Platta's Quay of the region)"
         },
         "imagePullSecrets": {
           "type": "array",
@@ -30,7 +30,7 @@
     },
     "image": {
       "type": "object",
-      "description": "Official Elastic image only: Platta mirror (default, registry empty = global.imageRegistry) or docker.elastic.co (sandbox)",
+      "description": "Official Elastic image only: Platta's Quay proxy cache of docker.elastic.co (default, registry empty = global.imageRegistry) or docker.elastic.co (sandbox)",
       "additionalProperties": false,
       "required": ["registry", "repository"],
       "properties": {
@@ -41,7 +41,7 @@
         {
           "properties": {
             "registry": { "enum": ["", "image-registry.int.platta.hel.fi"] },
-            "repository": { "const": "mirrored-images/elasticsearch/elasticsearch" }
+            "repository": { "const": "hki-platta-elastic-cache/elasticsearch/elasticsearch" }
           }
         },
         {

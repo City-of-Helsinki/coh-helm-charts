@@ -42,7 +42,7 @@ tests:
     asserts:
       - equal:
           path: spec.template.spec.containers[0].image
-          value: image-registry.int.platta.hel.fi/mirrored-images/elasticsearch/elasticsearch:9.4.2
+          value: image-registry.int.platta.hel.fi/hki-platta-elastic-cache/elasticsearch/elasticsearch:9.4.2
 
   - it: should follow the sandbox image too
     values:

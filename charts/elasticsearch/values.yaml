@@ -9,18 +9,18 @@ global:
   # Pull secrets for the Elasticsearch pods ({name: x} or plain names), empty by default.
   imagePullSecrets: []
 
-# Official Elastic image from Platta's mirror. The tag is always `version`, so every new
-# Elasticsearch version must be in the mirror's tags before it is used.
-# Default: image-registry.int.platta.hel.fi/mirrored-images/elasticsearch/elasticsearch:<version>
+# Official Elastic image through Platta's Quay proxy cache of docker.elastic.co (anonymous pull).
+# The tag is always `version`; the cache fetches a version from Elastic on its first pull.
+# Default: image-registry.int.platta.hel.fi/hki-platta-elastic-cache/elasticsearch/elasticsearch:<version>
 # registry: empty = global.imageRegistry; when set, it wins over global.imageRegistry.
 # The schema allows only two combinations (always the official image):
 #   - registry "" (= global.imageRegistry) or image-registry.int.platta.hel.fi,
-#     repository mirrored-images/elasticsearch/elasticsearch   (default)
+#     repository hki-platta-elastic-cache/elasticsearch/elasticsearch   (default)
 #   - registry docker.elastic.co, repository elasticsearch/elasticsearch
-#     (sandbox only, which cannot reach the mirror)
+#     (sandbox only, which cannot reach Platta's Quay)
 image:
   registry: ""
-  repository: mirrored-images/elasticsearch/elasticsearch
+  repository: hki-platta-elastic-cache/elasticsearch/elasticsearch
 
 # Elasticsearch version. Allowed: the two newest 9.x minors maintained by Elastic (9.4, 9.5).
 # Upgrades only: ECK refuses downgrades.

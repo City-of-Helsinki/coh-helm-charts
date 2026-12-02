@@ -1,12 +1,12 @@
 # Elasticsearch Helm Chart
 
-![Version: 0.4.0](https://img.shields.io/badge/version-0.4.0-blue)
+![Version: 0.5.0](https://img.shields.io/badge/version-0.5.0-blue)
 ![AppVersion: 9.5.5](https://img.shields.io/badge/appVersion-9.5.5-blue)
 
 Elasticsearch for **new instances on the Sweden OpenShift (ARO) clusters**, run by the ECK
 operator, with Platta managed Service TLS (OpenShift service CA). Basic licence only.
 
-> **Status 0.4.0:** Elasticsearch with Platta service TLS, application users and default index
+> **Status 0.5.0:** Elasticsearch with Platta service TLS, application users and default index
 > replicas, optional backups. Not included yet (later releases): NetworkPolicy, Kibana.
 
 ## Prerequisites
@@ -68,8 +68,8 @@ Every value is validated by [values.schema.json](values.schema.json). Unknown ke
 | `nodeCount` | `1` | `1` or `3`. Every node is master + data + ingest. |
 | `storage.size` | `10Gi` | `<n>Gi` or `<n>Ti`. **Can only grow**: Kubernetes and ECK cannot shrink a volume. To get smaller disks, create a new instance and reindex/restore. |
 | `resources` | requests `500m`/`2Gi`, limit `2Gi` | `limits.memory` is required. Elasticsearch sets the JVM heap to half of it. Keep `requests.memory` = `limits.memory`. |
-| `image.registry` | `""` (= `global.imageRegistry`) | See [Image](#image): empty, the Platta mirror, or `docker.elastic.co`. Wins over `global.imageRegistry` when set. |
-| `image.repository` | `mirrored-images/elasticsearch/elasticsearch` | `elasticsearch/elasticsearch` together with `docker.elastic.co` |
+| `image.registry` | `""` (= `global.imageRegistry`) | See [Image](#image): empty, `image-registry.int.platta.hel.fi`, or `docker.elastic.co`. Wins over `global.imageRegistry` when set. |
+| `image.repository` | `hki-platta-elastic-cache/elasticsearch/elasticsearch` | `elasticsearch/elasticsearch` together with `docker.elastic.co` |
 | `global.imageRegistry` | `image-registry.int.platta.hel.fi` | Registry for images that do not set their own `image.registry` (same as the other coh charts) |
 | `global.imagePullSecrets` | `[]` | Pull secrets for the Elasticsearch pods, `{name: x}` or plain names |
 | `users` | `[]` | Application users, see [Application users](#application-users) |
@@ -90,15 +90,17 @@ volumes; see [Known limitations](#known-limitations) to delete them).
 The chart always runs the **official Elastic image**, tagged with `version`:
 
 ```text
-image-registry.int.platta.hel.fi/mirrored-images/elasticsearch/elasticsearch:<version>   # default (Platta mirror)
+image-registry.int.platta.hel.fi/hki-platta-elastic-cache/elasticsearch/elasticsearch:<version>   # default (Quay proxy cache)
 ```
 
 * The registry resolves like in nginx-standard: `image.registry` if set, otherwise
   `global.imageRegistry` (default `image-registry.int.platta.hel.fi`; `region-se.yaml` sets the
   same registry for dev-se/prod).
-* **Every new Elasticsearch version must be added to the mirror's tags before it is used**,
-  otherwise the pods cannot pull the image.
-* The sandbox cannot reach the mirror and pulls directly from Elastic instead. The explicit
+* The default is Platta's **Quay proxy cache of `docker.elastic.co`** (organization
+  `hki-platta-elastic-cache`). Pulls are anonymous, so no pull secret is needed. **New
+  Elasticsearch versions don't need to be added anywhere first**: the cache fetches a version
+  from Elastic on its first pull.
+* The sandbox cannot reach Platta's Quay and pulls directly from Elastic instead. The explicit
   `image.registry` wins, so this works even if `global.imageRegistry` is set:
 
   ```bash
@@ -534,10 +536,10 @@ the user Secrets (`elasticsearch-user-<name>`, `<fullname>-platta-defaults`,
   your own index template for it with a priority above 100 and
   `composed_of: ["platta-defaults"]`.
 
-* **The mirror must have the Elasticsearch version's tag before it can be used.** The pods pull
-  `image-registry.int.platta.hel.fi/mirrored-images/elasticsearch/elasticsearch:<version>`
-  (or the same path under another `global.imageRegistry`); if that tag has not been mirrored yet, they
-  cannot start. Add the tag to the mirror first, then install or upgrade.
+* **A version that isn't cached yet is fetched from `docker.elastic.co`.** The pods pull
+  `image-registry.int.platta.hel.fi/hki-platta-elastic-cache/elasticsearch/elasticsearch:<version>` (or the same path
+  under another `global.imageRegistry`). If Quay can't reach `docker.elastic.co` while a version
+  isn't cached, the pods can't start.
 * **One release with `users` per namespace.** The user Secrets are named
   `elasticsearch-user-<name>` without the release name, so two releases in the same namespace
   cannot both define users with the same name (Helm refuses the second one).
@@ -670,14 +672,29 @@ installed by hand from branch `feat/PLATTA-7743-elasticsearch-backups` (`helm up
 
 | When | Check | If something changed |
 |---|---|---|
-| New Elasticsearch version (patch or minor) | Is it newer than the chart's default `version`? Has an old minor lost Elastic's support? | (1) Add the tag to the Quay mirror (`mirrored-images/elasticsearch/elasticsearch`) first. (2) Update the allowed versions in `values.schema.json`, the default `version`, `appVersion` in `Chart.yaml`, and the tests. (3) Release the chart and test it on the sandbox and the dev-se smoke namespace. (4) Tell the teams on minors nearing end of life. |
+| New Elasticsearch version (patch or minor) | Is it newer than the chart's default `version`? Has an old minor lost Elastic's support? | (1) Update the allowed versions in `values.schema.json`, the default `version`, `appVersion` in `Chart.yaml`, and the tests. (2) Release the chart and test it on the sandbox and the dev-se smoke namespace. (3) Tell the teams on minors nearing end of life. No mirror step: the Quay proxy cache fetches a new version on its first pull. |
 | New ECK version | Release notes: deprecated fields that our template uses; supported Elasticsearch and OpenShift versions. | Edit the template if needed. Rehearse the upgrade: sandbox → dev-se smoke namespace → teams. |
 | OpenShift upgrade on a cluster | Does the running ECK version support the new OpenShift version? | If not, upgrade ECK first. |
-| Now and then | Do the Quay mirror's sync logs still succeed? Any GitHub Actions deprecation warnings in CI (repo-wide)? | Fix the mirror sync; act on the warnings. |
+| Now and then | Does an anonymous pull through the Quay proxy cache (`hki-platta-elastic-cache`) still work? Any GitHub Actions deprecation warnings in CI (repo-wide)? | Fix the proxy cache (quay-management in aro-terraform); act on the warnings. |
 
 These checks are part of Platta's monthly upgrade/update evaluation (see the Elasticsearch support standard in Confluence).
 
 ## Changelog
+
+### 0.5.0
+
+Default image from the Quay proxy cache (PLATTA-8632):
+
+* **Default image changes** from the Platta mirror
+  (`mirrored-images/elasticsearch/elasticsearch`) to Platta's Quay proxy cache of
+  `docker.elastic.co`: `image-registry.int.platta.hel.fi/hki-platta-elastic-cache/elasticsearch/elasticsearch:<version>`,
+  anonymous pull. New Elasticsearch versions no longer need to be added to a mirror first.
+* **The mirror combination is removed from the schema.** Values that set
+  `image.repository: mirrored-images/elasticsearch/elasticsearch` are rejected; remove the
+  setting to use the default. The sandbox combination (`docker.elastic.co`,
+  `elasticsearch/elasticsearch`) is unchanged.
+* **Upgrading restarts the nodes one by one:** the image reference changes (same official image),
+  so ECK rolls the pods.
 
 ### 0.4.0
 
