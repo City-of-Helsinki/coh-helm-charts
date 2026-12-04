@@ -289,7 +289,7 @@ tests:
   # ===========================================================================
   # TECHNICAL USER platta-backup (backup.enabled only)
   # ===========================================================================
-  - it: should not render platta-backup without backups
+  - it: should not render platta-backup or platta-backup-monitor without backups
     asserts:
       - hasDocuments:
           count: 2
@@ -305,7 +305,7 @@ tests:
         container: elastic-smoketest-test-snapshots
     asserts:
       - hasDocuments:
-          count: 4
+          count: 6
       - isKind:
           of: Password
         documentIndex: 2
@@ -342,3 +342,113 @@ tests:
             username: platta-defaults
             password: "{{ .password }}"
             roles: elasticsearch-user-platta-defaults
+
+  # ===========================================================================
+  # TECHNICAL USER platta-backup-monitor (backup.enabled only)
+  # ===========================================================================
+  - it: should render platta-backup-monitor last with backups, named after the release
+    set:
+      backup:
+        enabled: true
+        secretName: elastic-smoketest-snapshots
+        container: elastic-smoketest-test-snapshots
+    asserts:
+      - isKind:
+          of: Password
+        documentIndex: 4
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-elasticsearch-platta-backup-monitor
+        documentIndex: 4
+      - isKind:
+          of: ExternalSecret
+        documentIndex: 5
+      - equal:
+          path: spec.target.name
+          value: RELEASE-NAME-elasticsearch-platta-backup-monitor
+        documentIndex: 5
+
+  - it: should keep the other users' Secrets without enabled_at
+    set:
+      users:
+        - { name: myapp, role: write, indices: ["myapp-*"] }
+      backup:
+        enabled: true
+        secretName: elastic-smoketest-snapshots
+        container: elastic-smoketest-test-snapshots
+    asserts:
+      - notExists:
+          path: spec.target.template.data.enabled_at
+        documentIndex: 1
+      - notExists:
+          path: spec.target.template.data.enabled_at
+        documentIndex: 3
+      - notExists:
+          path: spec.target.template.data.enabled_at
+        documentIndex: 5
+
+  # The next two tests render platta-backup-monitor's ExternalSecret on a first install and on an
+  # upgrade (other chart and Elasticsearch versions, revision 2): it must be identical, with
+  # enabled_at left as External Secrets template text. If Helm evaluated `now`, the ExternalSecret
+  # would change on every upgrade, and External Secrets would generate a new password each time.
+  - it: should render this platta-backup-monitor ExternalSecret on install (enabled_at for External Secrets to evaluate)
+    set:
+      backup:
+        enabled: true
+        secretName: elastic-smoketest-snapshots
+        container: elastic-smoketest-test-snapshots
+    documentIndex: 5
+    asserts: &monitorUnchangedOnUpgrade
+      - equal:
+          path: metadata
+          value:
+            name: RELEASE-NAME-elasticsearch-platta-backup-monitor
+            namespace: NAMESPACE
+            labels:
+              app.kubernetes.io/name: elasticsearch
+              app.kubernetes.io/instance: RELEASE-NAME
+              app.kubernetes.io/managed-by: Helm
+              app.kubernetes.io/component: user
+      - equal:
+          path: spec
+          value:
+            refreshPolicy: OnChange
+            refreshInterval: "0"
+            target:
+              name: RELEASE-NAME-elasticsearch-platta-backup-monitor
+              creationPolicy: Owner
+              template:
+                type: kubernetes.io/basic-auth
+                engineVersion: v2
+                metadata:
+                  labels:
+                    app.kubernetes.io/name: elasticsearch
+                    app.kubernetes.io/instance: RELEASE-NAME
+                    app.kubernetes.io/managed-by: Helm
+                    app.kubernetes.io/component: user
+                data:
+                  username: platta-backup-monitor
+                  password: "{{ .password }}"
+                  roles: elasticsearch-user-platta-backup-monitor
+                  enabled_at: "{{ now | unixEpoch }}"
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: Password
+                    name: RELEASE-NAME-elasticsearch-platta-backup-monitor
+
+  - it: should render the identical platta-backup-monitor ExternalSecret on an upgrade (password and enabled_at kept)
+    release:
+      upgrade: true
+      revision: 2
+    chart:
+      version: 9.9.9
+    set:
+      version: "9.4.2"
+      backup:
+        enabled: true
+        secretName: elastic-smoketest-snapshots
+        container: elastic-smoketest-test-snapshots
+    documentIndex: 5
+    asserts: *monitorUnchangedOnUpgrade

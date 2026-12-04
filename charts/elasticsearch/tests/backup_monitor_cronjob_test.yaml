@@ -1,0 +1,264 @@
+suite: backup monitor (CronJob)
+# The check's behaviour (each FAIL case, retries, grace period) is tested by running the rendered
+# script against fake responses; these tests cover the rendered object.
+templates:
+  - backup-monitor-cronjob.yaml
+set:
+  backup:
+    enabled: true
+    secretName: elastic-smoketest-snapshots
+    container: elastic-smoketest-test-snapshots
+
+tests:
+  - it: should not render without backups
+    set:
+      backup:
+        enabled: false
+        secretName: ""
+        container: ""
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: should render the CronJob <fullname>-backup-monitor with backups
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: CronJob
+      - isAPIVersion:
+          of: batch/v1
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-elasticsearch-backup-monitor
+
+  - it: should not be a Helm hook (a normal object, kept between upgrades)
+    asserts:
+      - notExists:
+          path: metadata.annotations
+
+  - it: should stay within the CronJob name limit of 52 with the longest Elasticsearch name (36)
+    release:
+      name: abcdefghijklmnopqrstuv-elasticsearch
+    asserts:
+      - equal:
+          path: metadata.name
+          value: abcdefghijklmnopqrstuv-elasticsearch-backup-monitor
+      - matchRegex:
+          path: metadata.name
+          pattern: '^.{51}$'
+
+  - it: should run daily at 06:00 UTC, one run at a time, with small history limits
+    asserts:
+      - equal:
+          path: spec.schedule
+          value: "0 6 * * *"
+      - equal:
+          path: spec.timeZone
+          value: Etc/UTC
+      - equal:
+          path: spec.concurrencyPolicy
+          value: Forbid
+      - equal:
+          path: spec.startingDeadlineSeconds
+          value: 3600
+      - equal:
+          path: spec.successfulJobsHistoryLimit
+          value: 1
+      - equal:
+          path: spec.failedJobsHistoryLimit
+          value: 3
+
+  - it: should not retry a failed check (the failed Job is the alert) and limit its run time
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.backoffLimit
+          value: 0
+      - equal:
+          path: spec.jobTemplate.spec.activeDeadlineSeconds
+          value: 600
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.restartPolicy
+          value: Never
+
+  - it: should run on the Elasticsearch image the chart uses
+    set:
+      version: "9.4.2"
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].image
+          value: image-registry.int.platta.hel.fi/hki-platta-elastic-cache/elasticsearch/elasticsearch:9.4.2
+
+  - it: should follow the sandbox image too
+    values:
+      - ../values-sandbox.yaml
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].image
+          value: docker.elastic.co/elasticsearch/elasticsearch:9.5.5
+
+  - it: should log in as platta-backup-monitor and read enabled_at from its Secret (optional key)
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          value:
+            - name: TZ
+              value: UTC
+            - name: ES_HOST
+              value: RELEASE-NAME-elasticsearch-es-http.NAMESPACE.svc
+            - name: ES_SECRET
+              value: RELEASE-NAME-elasticsearch-platta-backup-monitor
+            - name: ES_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: RELEASE-NAME-elasticsearch-platta-backup-monitor
+                  key: username
+            - name: ES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: RELEASE-NAME-elasticsearch-platta-backup-monitor
+                  key: password
+            - name: ENABLED_AT
+              valueFrom:
+                secretKeyRef:
+                  name: RELEASE-NAME-elasticsearch-platta-backup-monitor
+                  key: enabled_at
+                  optional: true
+
+  - it: should read the SLM policy platta-nightly with GET only
+    asserts:
+      - matchRegex:
+          path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
+          pattern: '(?m)^POLICY=platta-nightly$'
+      - matchRegex:
+          path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
+          pattern: 'get "_slm/policy/\$POLICY\?filter_path='
+      - notMatchRegex:
+          path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
+          pattern: '-X|--request|PUT|POST|DELETE'
+
+  - it: should use the fixed thresholds (26 h, 48 h grace, 5 min retries)
+    asserts:
+      - matchRegex:
+          path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
+          pattern: '(?m)^MAX_SUCCESS_AGE=\$\(\(26 \* 3600\)\)$'
+      - matchRegex:
+          path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
+          pattern: '(?m)^FIRST_SNAPSHOT_GRACE=\$\(\(48 \* 3600\)\)$'
+      - matchRegex:
+          path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
+          pattern: '(?m)^RETRY_FOR=300$'
+
+  - it: should fail at once on 403 and retry no connection, 401 and 5xx
+    asserts:
+      - matchRegex:
+          path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
+          pattern: '(?s)403\)\s+echo "FAIL \[forbidden\].*exit 1 ;;\s+000\|401\|5\?\?\)'
+
+  - it: should trust the service CA from platta-service-ca and never skip TLS verification
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.volumes
+          content:
+            name: service-ca
+            configMap:
+              name: platta-service-ca
+              items:
+                - key: service-ca.crt
+                  path: service-ca.crt
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].volumeMounts
+          content:
+            name: service-ca
+            mountPath: /etc/platta-service-ca
+            readOnly: true
+      - matchRegex:
+          path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
+          pattern: '--cacert /etc/platta-service-ca/service-ca.crt'
+      - notMatchRegex:
+          path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
+          pattern: '(\s-k\s|--insecure)'
+
+  - it: should keep the password off the curl command line (netrc file)
+    asserts:
+      - matchRegex:
+          path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
+          pattern: '--netrc-file /tmp/netrc'
+      - notMatchRegex:
+          path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
+          pattern: '(\s-u\s|--user\s)'
+
+  - it: should run restricted (non-root, no privilege escalation, no capabilities, RuntimeDefault seccomp)
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].securityContext
+          value:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.automountServiceAccountToken
+          value: false
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+
+  - it: should not render pull secrets or scheduling by default
+    asserts:
+      - notExists:
+          path: spec.jobTemplate.spec.template.spec.imagePullSecrets
+      - notExists:
+          path: spec.jobTemplate.spec.template.spec.nodeSelector
+      - notExists:
+          path: spec.jobTemplate.spec.template.spec.tolerations
+      - notExists:
+          path: spec.jobTemplate.spec.template.spec.affinity
+
+  - it: should use the pull secrets and node placement of Elasticsearch (falling back to global), but not its affinity
+    set:
+      global:
+        imagePullSecrets: [mirror-pull]
+        tolerations:
+          - { key: dedicated, operator: Equal, value: search, effect: NoSchedule }
+      nodeSelector:
+        environment: test
+      affinity:
+        podAntiAffinity: {}
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.imagePullSecrets
+          value:
+            - name: mirror-pull
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.nodeSelector
+          value:
+            environment: test
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.tolerations
+          value:
+            - { key: dedicated, operator: Equal, value: search, effect: NoSchedule }
+      - notExists:
+          path: spec.jobTemplate.spec.template.spec.affinity
+
+  - it: should label the Job and its pods as backup-monitor
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.metadata.labels
+          value:
+            app.kubernetes.io/name: elasticsearch
+            app.kubernetes.io/instance: RELEASE-NAME
+            app.kubernetes.io/component: backup-monitor

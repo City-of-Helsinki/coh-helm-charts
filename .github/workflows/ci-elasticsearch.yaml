@@ -103,6 +103,8 @@ jobs:
           reject "backup secretName not a DNS name" --set-json "$(b Es_Snapshots myapp-test-snapshots)"
           reject "backup schedule override"    --set backup.schedule="0 0 1 * * ?"
           reject "backup retention override"   --set backup.retention.expireAfter=90d
+          reject "backup monitor override (fixed schedule and thresholds)" --set backup.monitor.schedule="0 7 * * *"
+          reject "backup monitor disabled separately" --set backup.monitor.enabled=false
           # Valid neighbours of the cases above must still pass (the schema is not just rejecting everything)
           accept() {
             local desc="$1"; shift
