@@ -211,12 +211,30 @@ platta-backup
 {{- end }}
 
 {{/*
+Technical user platta-backup-monitor (only with backup.enabled): read-only, used by the
+backup monitor CronJob. Cluster privileges read_slm (GET _slm/policy) and monitor_snapshot
+(snapshot status), no index privileges.
+Its Secret also holds enabled_at (Unix seconds), written once by External Secrets when the
+ExternalSecret is created, i.e. when backups are enabled: the start of the first-snapshot grace
+period. The template text is escaped here, so External Secrets evaluates `now`, never Helm: a
+value rendered by Helm would change the ExternalSecret, and with it the password, on every upgrade.
+*/}}
+{{- define "elasticsearch.backupMonitorUserName" -}}
+platta-backup-monitor
+{{- end }}
+
+{{- define "elasticsearch.backupMonitorUserSecretName" -}}
+{{- include "elasticsearch.fullname" . }}-platta-backup-monitor
+{{- end }}
+
+{{/*
 Every file realm user, team users first, then the technical users (platta-defaults always,
-platta-backup with backup.enabled), as a JSON list of
+platta-backup and platta-backup-monitor with backup.enabled), as a JSON list of
   name        username in Elasticsearch
   secretName  Password, ExternalSecret and Secret name
   roleName    Elasticsearch role (elasticsearch-user-<name>)
   role        roles.yml entry (cluster + indices)
+  extraData   optional: more keys for the user Secret's template (External Secrets syntax)
 */}}
 {{- define "elasticsearch.realmUsers" -}}
 {{- $out := list -}}
@@ -240,13 +258,22 @@ platta-backup with backup.enabled), as a JSON list of
       "name" (include "elasticsearch.backupUserName" .)
       "secretName" (include "elasticsearch.backupUserSecretName" .)
       "cluster" (list "manage_slm" "create_snapshot" "cluster:admin/repository/put")) -}}
+{{- $tech = append $tech (dict
+      "name" (include "elasticsearch.backupMonitorUserName" .)
+      "secretName" (include "elasticsearch.backupMonitorUserSecretName" .)
+      "cluster" (list "read_slm" "monitor_snapshot")
+      "extraData" (dict "enabled_at" "{{ now | unixEpoch }}")) -}}
 {{- end -}}
 {{- range $tech -}}
-{{- $out = append $out (dict
+{{- $user := dict
       "name" .name
       "secretName" .secretName
       "roleName" (include "elasticsearch.userRoleName" .)
-      "role" (dict "cluster" .cluster)) -}}
+      "role" (dict "cluster" .cluster) -}}
+{{- with .extraData -}}
+{{- $_ := set $user "extraData" . -}}
+{{- end -}}
+{{- $out = append $out $user -}}
 {{- end -}}
 {{- toJson $out -}}
 {{- end }}

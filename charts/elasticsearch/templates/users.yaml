@@ -53,6 +53,10 @@ spec:
         username: {{ .name | quote }}
         password: {{ "{{ .password }}" | quote }}
         roles: {{ .roleName | quote }}
+        {{- /* extraData values are External Secrets templates, passed through as text */}}
+        {{- range $key, $tpl := .extraData }}
+        {{ $key }}: {{ $tpl | quote }}
+        {{- end }}
   dataFrom:
     - sourceRef:
         generatorRef:

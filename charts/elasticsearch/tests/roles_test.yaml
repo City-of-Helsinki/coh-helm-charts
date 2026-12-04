@@ -115,7 +115,7 @@ tests:
               cluster:
               - manage_index_templates
 
-  - it: should give platta-backup only manage_slm, create_snapshot and repository put (no index privileges)
+  - it: should give platta-backup only manage_slm, create_snapshot and repository put, platta-backup-monitor only read_slm and monitor_snapshot (no index privileges)
     set:
       backup:
         enabled: true
@@ -130,6 +130,10 @@ tests:
               - manage_slm
               - create_snapshot
               - cluster:admin/repository/put
+            elasticsearch-user-platta-backup-monitor:
+              cluster:
+              - read_slm
+              - monitor_snapshot
             elasticsearch-user-platta-defaults:
               cluster:
               - manage_index_templates
