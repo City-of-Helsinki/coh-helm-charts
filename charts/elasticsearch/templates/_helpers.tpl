@@ -328,3 +328,11 @@ platta-nightly
 {{- define "elasticsearch.backupName" -}}
 {{- include "elasticsearch.fullname" . }}-backup
 {{- end }}
+
+{{/*
+Backup monitor CronJob (backup.enabled): at most 36 + 15 = 51 characters, within the CronJob
+name limit of 52.
+*/}}
+{{- define "elasticsearch.backupMonitorName" -}}
+{{- include "elasticsearch.fullname" . }}-backup-monitor
+{{- end }}

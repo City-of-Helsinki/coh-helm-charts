@@ -1,0 +1,213 @@
+{{- /*
+Checks the nightly snapshots every day at 06:00 UTC (only with backup.enabled): a failed Job
+means a backup problem. Reads GET _slm/policy/platta-nightly and fails when
+  1. the policy does not exist;
+  2. the latest successful snapshot is older than 26 hours;
+  3. the latest failure is newer than the latest success.
+Before the first snapshot (no success and no failure yet) it only logs and succeeds, at most
+48 hours after backups were enabled (enabled_at in the user Secret, written once by External
+Secrets). Schedule and thresholds are fixed. Run it now:
+  oc create job --from=cronjob/<fullname>-backup-monitor <fullname>-backup-monitor-manual
+
+Credentials: the technical user platta-backup-monitor (read_slm, monitor_snapshot only).
+No jq in the script: Elasticsearch returns only the needed fields (filter_path, times in epoch
+milliseconds) and bash reads them; Elasticsearch's failure message is printed as it is.
+TLS: trusts the OpenShift service CA from the ConfigMap platta-service-ca (no -k).
+*/}}
+{{- if .Values.backup.enabled }}
+{{- $v := .Values }}
+{{- $g := $v.global | default dict }}
+{{- $host := printf "%s.%s.svc" (include "elasticsearch.httpServiceName" .) .Release.Namespace }}
+{{- $secret := include "elasticsearch.backupMonitorUserSecretName" . }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "elasticsearch.backupMonitorName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "elasticsearch.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backup-monitor
+spec:
+  # 6 hours after the nightly snapshot (00:00 UTC)
+  schedule: "0 6 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  # a run missed by more than an hour (e.g. during a cluster upgrade) waits for the next day
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        {{- include "elasticsearch.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: backup-monitor
+    spec:
+      # the script retries by itself; a failed Job is the alert, not something to retry
+      backoffLimit: 0
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            {{- include "elasticsearch.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: backup-monitor
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          {{- with include "elasticsearch.imagePullSecrets" . }}
+          {{- . | nindent 10 }}
+          {{- end }}
+          {{- with ($v.nodeSelector | default $g.nodeSelector) }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with ($v.tolerations | default $g.tolerations) }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: backup-monitor
+              # the Elasticsearch image the chart already runs (has curl and bash)
+              image: {{ include "elasticsearch.image" . }}
+              command: ["/bin/bash", "-c"]
+              args:
+                - |
+                  set -uo pipefail
+                  umask 077
+                  POLICY={{ include "elasticsearch.backupPolicy" . }}
+                  MAX_SUCCESS_AGE=$((26 * 3600))
+                  FIRST_SNAPSHOT_GRACE=$((48 * 3600))
+                  RETRY_FOR=300
+                  # credentials in a netrc file, never on the command line
+                  printf 'machine %s login %s password %s\n' "$ES_HOST" "$ES_USERNAME" "$ES_PASSWORD" > /tmp/netrc
+                  # current Unix seconds and UTC time of Unix seconds (bash built-ins, TZ=UTC)
+                  now_s() { printf '%(%s)T' -1; }
+                  ts() { printf '%(%Y-%m-%dT%H:%M:%SZ)T' "$1"; }
+                  # get PATH: sets CODE (200 or 404), body in /tmp/response.
+                  # Retried for RETRY_FOR seconds: no connection (000), 401 (users not loaded
+                  # yet) and 5xx, while Elasticsearch starts. 403: the role is wrong, fail at once.
+                  get() {
+                    local path="$1" deadline=$(( $(now_s) + RETRY_FOR ))
+                    while true; do
+                      : > /tmp/response
+                      CODE=$(curl -sS -o /tmp/response -w '%{http_code}' \
+                        --cacert /etc/platta-service-ca/service-ca.crt --netrc-file /tmp/netrc \
+                        --connect-timeout 10 --max-time 30 "https://$ES_HOST:9200/$path") || CODE=000
+                      case "$CODE" in
+                        200|404) return 0 ;;
+                        403)
+                          echo "FAIL [forbidden]: GET $path: HTTP 403, $ES_USERNAME lacks a privilege (role wrong):"
+                          cat /tmp/response; echo
+                          exit 1 ;;
+                        000|401|5??)
+                          if [ "$(now_s)" -ge "$deadline" ]; then
+                            echo "FAIL [unreachable]: GET $path: HTTP $CODE for ${RETRY_FOR}s, giving up"
+                            [ -s /tmp/response ] && { cat /tmp/response; echo; }
+                            exit 1
+                          fi
+                          echo "GET $path: HTTP $CODE, retrying in 15s"
+                          sleep 15 ;;
+                        *)
+                          echo "FAIL [unexpected]: GET $path: HTTP $CODE:"
+                          cat /tmp/response; echo
+                          exit 1 ;;
+                      esac
+                    done
+                  }
+                  # field NAME of the record last_success or last_failure in /tmp/response
+                  field() {
+                    local re="\"$1\":\\{[^}]*\"$2\":\"?([^\",}]+)"
+                    [[ "$(cat /tmp/response)" =~ $re ]] && echo "${BASH_REMATCH[1]}"
+                  }
+
+                  get "_slm/policy/$POLICY?filter_path=*.last_success.time,*.last_success.snapshot_name,*.last_failure.time,*.last_failure.snapshot_name"
+                  if [ "$CODE" = 404 ]; then
+                    echo "FAIL [policy-missing]: SLM policy $POLICY does not exist (the backup Job registers it on every helm upgrade)"
+                    exit 1
+                  fi
+                  now=$(now_s)
+                  success_ms=$(field last_success time); success_name=$(field last_success snapshot_name)
+                  failure_ms=$(field last_failure time); failure_name=$(field last_failure snapshot_name)
+                  success=$(( ${success_ms:-0} / 1000 )); failure=$(( ${failure_ms:-0} / 1000 ))
+
+                  if [ -z "$success_ms" ] && [ -z "$failure_ms" ]; then
+                    if ! [[ "${ENABLED_AT:-}" =~ ^[0-9]+$ ]]; then
+                      echo "FAIL [no-first-snapshot]: no snapshot yet, and enabled_at is missing from the Secret $ES_SECRET, so the waiting time cannot be checked"
+                      exit 1
+                    fi
+                    grace_end=$((ENABLED_AT + FIRST_SNAPSHOT_GRACE))
+                    if [ "$now" -lt "$grace_end" ]; then
+                      echo "OK: waiting for the first snapshot (backups enabled $(ts "$ENABLED_AT"), first snapshot expected by $(ts "$grace_end"))"
+                      exit 0
+                    fi
+                    echo "FAIL [no-first-snapshot]: no snapshot taken or failed within 48 hours of enabling backups ($(ts "$ENABLED_AT")); check GET _slm/status"
+                    exit 1
+                  fi
+
+                  failed=0
+                  if [ -n "$failure_ms" ] && [ "$failure_ms" -gt "${success_ms:-0}" ]; then
+                    failed=1
+                    if [ -n "$success_ms" ]; then last="the latest success $success_name at $(ts "$success")"; else last="no success yet"; fi
+                    echo "FAIL [latest-failed]: the latest snapshot $failure_name failed at $(ts "$failure"), after $last. Elasticsearch's message:"
+                    get "_slm/policy/$POLICY?filter_path=*.last_failure.details"
+                    cat /tmp/response; echo
+                  fi
+                  if [ -n "$success_ms" ] && [ $((now - success)) -gt "$MAX_SUCCESS_AGE" ]; then
+                    failed=1
+                    echo "FAIL [success-too-old]: the latest successful snapshot $success_name is from $(ts "$success"), $(( (now - success) / 3600 )) hours ago (limit 26)"
+                  fi
+                  if [ "$failed" = 1 ]; then exit 1; fi
+                  echo "OK: the latest snapshot $success_name succeeded at $(ts "$success"), $(( (now - success) / 3600 )) hours ago"
+              env:
+                - name: TZ
+                  value: UTC
+                - name: ES_HOST
+                  value: {{ $host }}
+                - name: ES_SECRET
+                  value: {{ $secret }}
+                - name: ES_USERNAME
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ $secret }}
+                      key: username
+                - name: ES_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ $secret }}
+                      key: password
+                # Unix seconds, written once by External Secrets when backups were enabled;
+                # optional, so a missing key gives a clear message instead of a pod that never starts
+                - name: ENABLED_AT
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ $secret }}
+                      key: enabled_at
+                      optional: true
+              securityContext:
+                runAsNonRoot: true
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+                seccompProfile:
+                  type: RuntimeDefault
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi
+              volumeMounts:
+                - name: service-ca
+                  mountPath: /etc/platta-service-ca
+                  readOnly: true
+          volumes:
+            - name: service-ca
+              configMap:
+                name: platta-service-ca
+                items:
+                  - key: service-ca.crt
+                    path: service-ca.crt
+{{- end }}
