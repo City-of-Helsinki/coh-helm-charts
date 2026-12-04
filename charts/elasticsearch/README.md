@@ -683,6 +683,22 @@ installed by hand from branch `feat/PLATTA-7743-elasticsearch-backups` (`helm up
   (`rename_pattern`, `include_global_state: false`) had 7 documents, the same as the original.
   The copy was deleted afterwards.
 
+**Backup monitoring, dev-se, 4 Dec 2026**, same namespace and release, chart 0.6.0 installed by
+hand from branch `feat/PLATTA-7446-elasticsearch-backup-monitor` (`helm upgrade` with the
+release's own values):
+
+* **`enabled_at`:** External Secrets wrote a Unix time into the Secret
+  `elastic-smoketest-elasticsearch-platta-backup-monitor`, not the template text.
+* **Upgrades keep the user:** two more `helm upgrade` runs left `enabled_at`, the password
+  (hash compared), the ExternalSecret's `generation` and its `refreshTime` unchanged.
+* **Manual run** (`oc create job --from=cronjob/...`): `OK` against the real nightly snapshot.
+* **Policy deleted by hand:** the check logged `FAIL [policy-missing]` and the Job was marked
+  failed; the next `helm upgrade` registered the policy again.
+* Before the cluster test, every log line (each `FAIL`, the 48-hour wait, 403 at once, retries
+  on no connection, 401 and 5xx) was checked by running the rendered script in the
+  `elasticsearch:9.5.5` image against fake responses. The image has no `jq`, `python3` or
+  `perl`; the check needs only bash and curl.
+
 ## Still to test
 
 1. Kibana (when it is added): does Kibana trust the Elasticsearch certificate? ECK gives Kibana
@@ -717,17 +733,12 @@ installed by hand from branch `feat/PLATTA-7743-elasticsearch-backups` (`helm up
    * turning backups off leaves the policy and snapshots, as documented;
    * enabling backups before the Secret exists: the Job's error (fails at once or at the
      deadline) and the recovery (create the Secret, run `helm upgrade` again).
-6. Backup monitoring (0.6.0):
-   * **`enabled_at`:** External Secrets evaluates `now` (ESO 1.2.1) and writes it once; ECK
-     accepts the extra key in the file realm Secret;
-   * **a real `helm upgrade`** keeps `enabled_at` and the monitor user's password unchanged;
-   * **jq-free parsing** on the real image (bash, `filter_path`), the scheduled 06:00 UTC run
-     and `concurrencyPolicy: Forbid`;
-   * **each log line on a test instance:** waiting for the first snapshot after a fresh enable,
-     OK after a snapshot, `policy-missing` (policy deleted), `latest-failed` (a failing
-     snapshot, e.g. a wrong token), `success-too-old`, `forbidden` (role edited by hand),
-     `unreachable` (Elasticsearch scaled down);
-   * `oc create job --from=cronjob/...` as documented.
+6. Backup monitoring (0.6.0; `enabled_at`, upgrades, a manual run and a deleted policy are
+   [tested](#tested)):
+   * **the scheduled run** at 06:00 UTC (`timeZone: Etc/UTC`);
+   * **on a real cluster:** waiting for the first snapshot after a fresh enable,
+     `latest-failed` (a failing snapshot, e.g. a wrong token), `success-too-old`, `forbidden`
+     (role edited by hand), `unreachable` (Elasticsearch scaled down).
 
 ## Maintenance
 
@@ -756,6 +767,8 @@ Backup monitoring (PLATTA-7446), only with `backup.enabled`; no new values:
   by External Secrets (not by Helm, so upgrades never change its password).
 * **Upgrading with backups** adds the user and the CronJob; nothing restarts. Without backups
   nothing changes.
+* Tested on dev-se (4 Dec 2026): `enabled_at`, unchanged password over upgrades, a manual run
+  and a deleted policy, see [Tested](#tested); the rest is in [Still to test](#still-to-test).
 
 ### 0.5.0
 
