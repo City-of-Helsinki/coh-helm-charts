@@ -1,13 +1,13 @@
 # Elasticsearch Helm Chart
 
-![Version: 0.5.0](https://img.shields.io/badge/version-0.5.0-blue)
+![Version: 0.6.0](https://img.shields.io/badge/version-0.6.0-blue)
 ![AppVersion: 9.5.5](https://img.shields.io/badge/appVersion-9.5.5-blue)
 
 Elasticsearch for **new instances on the Sweden OpenShift (ARO) clusters**, run by the ECK
 operator, with Platta managed Service TLS (OpenShift service CA). Basic licence only.
 
-> **Status 0.5.0:** Elasticsearch with Platta service TLS, application users and default index
-> replicas, optional backups. Not included yet (later releases): NetworkPolicy, Kibana.
+> **Status 0.6.0:** Elasticsearch with Platta service TLS, application users and default index
+> replicas, optional backups with daily monitoring. Not included yet (later releases): NetworkPolicy, Kibana.
 
 ## Prerequisites
 
@@ -57,6 +57,7 @@ other names get the suffix `-elasticsearch`, max 36 characters). ECK then create
 | Application user secrets (see [Application users](#application-users)) | `elasticsearch-user-<name>` |
 | Technical user secret (index-defaults Job only, see [Default index replicas](#default-index-replicas)) | `elasticsearch-platta-defaults` |
 | Technical user secret (backup Job only, with `backup.enabled`, see [Backups](#backups)) | `elasticsearch-platta-backup` |
+| Technical user secret (backup monitor only, with `backup.enabled`, see [Backup monitoring](#backup-monitoring)) | `elasticsearch-platta-backup-monitor` |
 
 ## Values
 
@@ -364,6 +365,7 @@ backup:
 | Technical user `platta-backup` | Created like `platta-defaults` (Secret `<fullname>-platta-backup`). Role, least privilege: `manage_slm` (create the policy), `create_snapshot` (what SLM runs as), `cluster:admin/repository/put` (register the repository; the only named privilege covering it is `manage`, which is far too broad). No index privileges. |
 | Job `<fullname>-backup` | Helm hook after every install and upgrade, like the index-defaults Job. Logs in as `platta-backup` and PUTs the repository and the policy (bodies in the ConfigMap `<fullname>-backup`). A 400 (wrong body) fails it at once; a 403 fails it after 3 tries over about 30 seconds (roles can load after the users; a lasting 403 means a privilege is missing from the role); anything else (Elasticsearch restarting, the user not loaded yet (401), repository verification failing on a node that has not restarted yet) is retried for up to 15 minutes. |
 | Repository `platta-backup` | `type: azure`, `container: <backup.container>`, `base_path: <namespace>/<fullname>` (two instances never share a path, even in different namespaces sharing a container), client `default`. Verified on every node when registered: a wrong token or container fails the Job. |
+| CronJob `<fullname>-backup-monitor` | Checks the snapshots daily at 06:00 UTC as the read-only technical user `platta-backup-monitor`, see [Backup monitoring](#backup-monitoring). |
 | SLM policy `platta-nightly` | Schedule `0 0 0 * * ?`: **00:00 UTC**, i.e. 02:00 in Helsinki in winter and 03:00 in summer (SLM cron is always UTC and has no time zone option). Snapshot names `nightly-<date>-<id>`. Retention: deleted after **30 days**, but at least **5** and at most **40** are kept. |
 
 **Enabling backups before the admins' Secret exists:** ECK skips the missing Secret (a warning
@@ -397,10 +399,56 @@ two, a 3-node instance stays available. No `helm upgrade` is needed.
 on the Elasticsearch resource applies changed secure settings without a restart (Elasticsearch
 9.5 and later; both Azure settings are reloadable). Turning it on restarts the nodes once.
 
-### Status (for monitoring, PLATTA-7446)
+### Backup monitoring
 
-Nothing is monitored yet. SLM's status can be read with the `elastic` user or a user with
-`read_slm` (and `monitor_snapshot` for the snapshot list):
+With backups, the CronJob `<fullname>-backup-monitor` checks the nightly snapshots every day at
+**06:00 UTC** (six hours after the snapshot). **A failed Job means a backup problem**; a
+succeeded Job means the latest snapshot is fine. The schedule and the thresholds are fixed.
+Alerting on failed Jobs is outside this chart.
+
+It logs in as the technical user `platta-backup-monitor` (Secret
+`<fullname>-platta-backup-monitor`, created like `platta-defaults`), whose role has the cluster
+privileges `read_slm` and `monitor_snapshot` only, no index privileges, and reads
+`GET _slm/policy/platta-nightly`. It fails when:
+
+1. the policy does not exist;
+2. the latest successful snapshot is older than **26 hours**;
+3. the latest failure is newer than the latest success.
+
+**Before the first snapshot** (no success and no failure yet) it only logs and succeeds, for at
+most **48 hours** after backups were enabled. "Enabled" is `enabled_at` in the user's Secret:
+Unix seconds that External Secrets writes once, when it creates the ExternalSecret, i.e. when
+backups are turned on. The policy's modified date cannot be used: the backup Job PUTs the
+policy again on every `helm upgrade`. Turning backups off and on starts the 48 hours again, and
+so does rotating the monitor user's password (force-sync, see
+[Changing a password](#changing-a-password)); that only matters before the first snapshot.
+
+No connection, 401 (users not loaded yet) and 5xx are retried for 5 minutes while
+Elasticsearch starts; a 403 fails at once.
+
+| Log line | Meaning | Job |
+|---|---|---|
+| `OK: the latest snapshot <name> succeeded at <time>, <n> hours ago` | Backups work. | succeeds |
+| `OK: waiting for the first snapshot (backups enabled <time>, first snapshot expected by <time>)` | Backups were enabled less than 48 hours ago and the first nightly snapshot has not run yet. | succeeds |
+| `FAIL [policy-missing]` | The policy `platta-nightly` does not exist: deleted by hand, or the backup Job never registered it. Run the pipeline (`helm upgrade`) again. | fails |
+| `FAIL [success-too-old]` | The latest successful snapshot is older than 26 hours: the nightly snapshot did not run or did not finish. Check `GET _slm/status` (`RUNNING`?) and the snapshot list below. | fails |
+| `FAIL [latest-failed]` | The latest snapshot failed after the latest success (or none succeeded yet). Elasticsearch's own message follows, e.g. an expired SAS token ([Token renewal](#token-renewal)). | fails |
+| `FAIL [no-first-snapshot]` | No snapshot ran within 48 hours of enabling backups, or `enabled_at` is missing from the Secret. | fails |
+| `FAIL [forbidden]` | HTTP 403: the role of `platta-backup-monitor` lacks a privilege (roles changed by hand, or a chart bug). | fails |
+| `FAIL [unreachable]` | No connection, 401 or 5xx for 5 minutes: Elasticsearch is down, or the user is not loaded. | fails |
+| `FAIL [unexpected]` | Another HTTP status; the response is printed. | fails |
+
+`latest-failed` and `success-too-old` can appear in the same run.
+
+**Run it now** (e.g. after a fix, or to see the current state):
+
+```bash
+oc -n <namespace> create job --from=cronjob/<fullname>-backup-monitor backup-monitor-now
+oc -n <namespace> logs -f job/backup-monitor-now
+oc -n <namespace> delete job backup-monitor-now
+```
+
+**Looking deeper** (as `elastic`, or as `platta-backup-monitor`):
 
 | Request | Shows |
 |---|---|
@@ -481,9 +529,10 @@ instances write to the same path.
 
 ### Turning backups off
 
-`backup.enabled: false` removes the Job, `platta-backup` and the secure settings (the nodes
-restart once). It **does not delete** the policy, the repository or the snapshots. Without
-its user the policy's snapshots fail, so an admin deletes the policy; deleting the repository
+`backup.enabled: false` removes the Job, `platta-backup`, the backup monitor (CronJob and
+`platta-backup-monitor`) and the secure settings (the nodes restart once). It **does not
+delete** the policy, the repository or the snapshots. Without its user the policy's snapshots
+fail, so an admin deletes the policy; deleting the repository
 registration keeps the snapshots in the container. The same applies after a `helm rollback` or
 a downgrade to a chart before 0.4.0:
 
@@ -503,15 +552,16 @@ Needed for the rights of the application team's pipeline service account in its 
 | `ConfigMap` (`<fullname>-index-defaults`) | core |
 | `ConfigMap` (`<fullname>-backup`, with backups) | core |
 | `Job` (`<fullname>-index-defaults` and, with backups, `<fullname>-backup`; Helm hooks) | `batch/v1` |
+| `CronJob` (`<fullname>-backup-monitor`, with backups) | `batch/v1` |
 | `ExternalSecret` (one per user, plus the technical users) | `external-secrets.io/v1` |
 | `Password` (one per user, plus the technical users) | `generators.external-secrets.io/v1alpha1` |
 
 On dev-se, the namespace roles `admin` and `edit` include the Elasticsearch and External
-Secrets kinds (checked Nov 2026); `Job` and `ConfigMap` are in them by default in Kubernetes.
+Secrets kinds (checked Nov 2026); `Job`, `CronJob` and `ConfigMap` are in them by default in Kubernetes.
 
 Everything else (StatefulSet, Services, Secrets, PVCs, PDB) is created by the ECK operator, and
 the user Secrets (`elasticsearch-user-<name>`, `<fullname>-platta-defaults`,
-`<fullname>-platta-backup`) by External Secrets. The backup credentials Secret
+`<fullname>-platta-backup`, `<fullname>-platta-backup-monitor`) by External Secrets. The backup credentials Secret
 (`backup.secretName`) is the admins'.
 
 ## Known limitations
@@ -667,6 +717,17 @@ installed by hand from branch `feat/PLATTA-7743-elasticsearch-backups` (`helm up
    * turning backups off leaves the policy and snapshots, as documented;
    * enabling backups before the Secret exists: the Job's error (fails at once or at the
      deadline) and the recovery (create the Secret, run `helm upgrade` again).
+6. Backup monitoring (0.6.0):
+   * **`enabled_at`:** External Secrets evaluates `now` (ESO 1.2.1) and writes it once; ECK
+     accepts the extra key in the file realm Secret;
+   * **a real `helm upgrade`** keeps `enabled_at` and the monitor user's password unchanged;
+   * **jq-free parsing** on the real image (bash, `filter_path`), the scheduled 06:00 UTC run
+     and `concurrencyPolicy: Forbid`;
+   * **each log line on a test instance:** waiting for the first snapshot after a fresh enable,
+     OK after a snapshot, `policy-missing` (policy deleted), `latest-failed` (a failing
+     snapshot, e.g. a wrong token), `success-too-old`, `forbidden` (role edited by hand),
+     `unreachable` (Elasticsearch scaled down);
+   * `oc create job --from=cronjob/...` as documented.
 
 ## Maintenance
 
@@ -680,6 +741,21 @@ installed by hand from branch `feat/PLATTA-7743-elasticsearch-backups` (`helm up
 These checks are part of Platta's monthly upgrade/update evaluation (see the Elasticsearch support standard in Confluence).
 
 ## Changelog
+
+### 0.6.0
+
+Backup monitoring (PLATTA-7446), only with `backup.enabled`; no new values:
+
+* **CronJob `<fullname>-backup-monitor`**, daily at 06:00 UTC (`timeZone: Etc/UTC`), checks the
+  SLM policy `platta-nightly`: fails when it is missing, when the latest success is older than
+  26 hours, or when the latest failure is newer than the latest success. Before the first
+  snapshot it waits at most 48 hours. See [Backup monitoring](#backup-monitoring) for the log
+  lines.
+* **Technical user `platta-backup-monitor`**, generated like `platta-defaults`; role `read_slm`
+  and `monitor_snapshot`, no index privileges. Its Secret also holds `enabled_at`, written once
+  by External Secrets (not by Helm, so upgrades never change its password).
+* **Upgrading with backups** adds the user and the CronJob; nothing restarts. Without backups
+  nothing changes.
 
 ### 0.5.0
 
